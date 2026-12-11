@@ -2,6 +2,9 @@
 parts worth testing do not require driving a terminal."""
 from __future__ import annotations
 
+import csv
+import io
+
 from cohortquery.bioproject_rollup import CriterionCount, ProjectRow
 from cohortquery.plan import CohortPreview
 from cohortquery.sources import Source
@@ -49,6 +52,16 @@ def bioproject_table_rows(rows: list[ProjectRow], columns: list[str]) -> list[tu
     return [_table_row(row, columns) for row in rows]
 
 
+def bioproject_tsv(rows: list[ProjectRow], columns: list[str]) -> str:
+    """The full preview table as a file the researcher -- or their AI agent -- can
+    read: same cells as the terminal table, never truncated."""
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, delimiter="\t", lineterminator="\n")
+    writer.writerow(["project", "biosamples", *columns])
+    writer.writerows(bioproject_table_rows(rows, columns))
+    return buffer.getvalue()
+
+
 def _table_row(row: ProjectRow, columns: list[str]) -> tuple[str, ...]:
     by_concept = {criterion.concept: criterion for criterion in row.criteria}
     cells = [_criterion_cell(by_concept.get(concept)) for concept in columns]
@@ -69,3 +82,9 @@ def bioproject_choice_label(row: ProjectRow) -> str:
                         for criterion in row.criteria if criterion.biosample_count)
     suffix = f" -- {summary}" if summary else ""
     return f"{row.project} ({row.biosample_count} biosamples){suffix}"
+
+
+def parse_selection(text: str) -> list[str]:
+    """One accession per line; `#` starts a comment, blank lines are skipped."""
+    accessions = (line.split("#", 1)[0].strip() for line in text.splitlines())
+    return [accession for accession in accessions if accession]

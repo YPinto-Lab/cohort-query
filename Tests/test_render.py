@@ -2,8 +2,8 @@
 import cohortquery
 from cohortquery.bioproject_rollup import CriterionCount, ProjectRow
 from cohortquery.cli.render import (bioproject_choice_label, bioproject_columns,
-                               bioproject_table_rows, narrow_warning, preview_line,
-                               overlap_rows)
+                               bioproject_table_rows, bioproject_tsv, narrow_warning,
+                               overlap_rows, parse_selection, preview_line)
 from cohortquery.plan import CohortPreview
 
 
@@ -79,3 +79,38 @@ def test_bioproject_choice_label_omits_criteria_that_did_not_match():
     label = bioproject_choice_label(_project_rows()[1])
 
     assert "calprotectin measurement" not in label
+
+
+def test_the_tsv_holds_every_project_with_full_untruncated_values():
+    rows = [ProjectRow("PRJNA1", 787, (
+                CriterionCount("UC remission", 787,
+                               ("remission", "ulceartive_colitis_remission_long_value")),)),
+            ProjectRow("PRJNA2", 12, (CriterionCount("UC remission", 0, ()),))]
+
+    lines = bioproject_tsv(rows, ["UC remission"]).splitlines()
+
+    assert lines[0] == "project\tbiosamples\tUC remission"
+    assert lines[1] == "PRJNA1\t787\t787 (remission, ulceartive_colitis_remission_long_value)"
+    assert lines[2] == "PRJNA2\t12\t0"
+
+
+def test_a_tab_inside_a_value_does_not_break_the_row():
+    rows = [ProjectRow("PRJNA1", 5, (CriterionCount("IBD", 5, ("a\tb",)),))]
+
+    lines = bioproject_tsv(rows, ["IBD"]).splitlines()
+
+    assert len(lines) == 2
+    assert lines[1].count("\t") == 3      # 2 column breaks + 1 tab kept inside the quoted cell
+
+
+def test_a_selection_file_ignores_comments_blank_lines_and_whitespace():
+    text = ("# kept by my agent\n"
+            "PRJNA757573  # remission labels explicit\n"
+            "\n"
+            "   PRJNA578766\n")
+
+    assert parse_selection(text) == ["PRJNA757573", "PRJNA578766"]
+
+
+def test_an_empty_selection_file_selects_nothing():
+    assert parse_selection("# nothing yet\n\n") == []
