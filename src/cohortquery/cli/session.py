@@ -31,7 +31,7 @@ from cohortquery import runtime
 from cohortquery.bioproject_rollup import BioProjectRollup, ProjectRow
 from cohortquery.cli import jobs, progress, rundir, watch
 from cohortquery.cli.render import (bioproject_choice_label, bioproject_columns,
-                               bioproject_table_rows, narrow_warning, overlap_rows,
+                               bioproject_tsv, parse_selection, narrow_warning, overlap_rows,
                                preview_line)
 from cohortquery.plan import Plan, load_plan
 from cohortquery.settings_file import CONFIG_PATH, stored_settings, write_settings
@@ -205,21 +205,20 @@ def _ask(question: str, plan_dir: Path) -> Plan | None:
     if warning:
         console.print(f"[yellow]{warning}[/yellow]")
     _show_overlap(plan)
-    _print_bioproject_table(plan)
+    _write_bioproject_table(plan, plan_dir)
     return plan
 
 
-def _print_bioproject_table(plan: Plan) -> None:
-    """Shown as part of the preview, before any menu or picker -- the researcher
-    sees which BioProjects matched and why before deciding whether to Continue."""
+def _write_bioproject_table(plan: Plan, plan_dir: Path) -> None:
+    """The full table goes to a file, not the terminal: dozens of wide rows were
+    truncated and scrolled away before the picker. The file is also what the
+    researcher hands to their own AI agent to help choose."""
     rows = _bioproject_rows(plan)
     if not rows:
         return
-    columns = bioproject_columns(rows)
-    table = Table("project", "biosamples", *columns)
-    for row in bioproject_table_rows(rows, columns):
-        table.add_row(*row)
-    console.print(table)
+    path = plan_dir / "projects.tsv"
+    path.write_text(bioproject_tsv(rows, bioproject_columns(rows)))
+    console.print(f"{len(rows)} BioProjects matched · full table: [cyan]{path}[/cyan]")
 
 
 def _bioproject_rows(plan: Plan) -> list[ProjectRow]:
@@ -260,23 +259,51 @@ def _post_run() -> bool:
 def _select_bioprojects(plan: Plan, plan_dir: Path) -> Plan | None:
     """Recall-first discovery means the same project can satisfy one criterion,
     several, or none the researcher actually meant -- the researcher decides
-    which to keep, not the system (see the explain design). Every BioProject
-    starts UNCHECKED: the researcher opts in to what they actually want, rather
-    than deselecting what they don't. The table itself was already shown in the
-    preview (_print_bioproject_table) -- this only picks."""
+    which to keep, not the system (see the explain design). Small cohorts pick
+    in the terminal; big ones are decided outside it (by hand or with an AI agent
+    reading projects.tsv) and loaded back as a plain accession list. Every
+    BioProject starts UNCHECKED in the picker: opt in, don't deselect."""
     rows = _bioproject_rows(plan)
     if not rows:
         return plan
-    choices = [questionary.Choice(title=bioproject_choice_label(row), value=row.project,
-                                  checked=False)
-              for row in rows]
-    selected = questionary.checkbox("Which BioProjects to include?", choices=choices,
-                                    style=_PICKER_STYLE).ask()
+    how = questionary.select("How do you want to pick?",
+                             choices=["Pick here", "Load from file"]).ask()
+    if how is None:
+        return None
+    if how == "Pick here":
+        choices = [questionary.Choice(title=bioproject_choice_label(row), value=row.project,
+                                      checked=False)
+                   for row in rows]
+        selected = questionary.checkbox("Which BioProjects to include?", choices=choices,
+                                        style=_PICKER_STYLE).ask()
+    else:
+        selected = _selection_from_file({row.project for row in rows}, plan_dir)
     if not selected:
         return None
     narrowed = dataclasses.replace(plan, selected_bioprojects=frozenset(selected))
     narrowed.save(plan_dir / "plan.json")
     return narrowed
+
+
+def _selection_from_file(known: set[str], plan_dir: Path) -> list[str] | None:
+    """Re-prompts until the file exists and every accession in it was actually
+    matched -- an AI-written list can hold a typo or an invented accession, and
+    silently dropping it would build a different cohort than the one asked for."""
+    default = str(plan_dir / "selection.txt")
+    while True:
+        answer = questionary.text("Selection file", default=default).ask()
+        if not answer:
+            return None
+        path = Path(answer).expanduser()
+        if not path.is_file():
+            console.print(f"[red]No such file:[/red] {path}")
+            continue
+        picked = parse_selection(path.read_text())
+        unknown = [accession for accession in picked if accession not in known]
+        if unknown:
+            console.print(f"[red]Not in this cohort's BioProjects:[/red] {', '.join(unknown)}")
+            continue
+        return picked
 
 
 def _run(plan: Plan, plan_dir: Path) -> bool:
@@ -437,7 +464,7 @@ def _load(path: Path) -> None:
             _print_last_report(plan_dir)
     plan = load_plan(path)
     if plan.selected_bioprojects is None:
-        _print_bioproject_table(plan)
+        _write_bioproject_table(plan, plan_dir)
         selected = _select_bioprojects(plan, plan_dir)
         if selected is not None:
             plan = selected
