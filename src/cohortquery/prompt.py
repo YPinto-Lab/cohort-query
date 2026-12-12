@@ -59,26 +59,26 @@ If a criterion is genuinely absent from SRA (nothing in the schema and no
 plausible measurement or field would capture it), do not invent a phrase for
 it -- see WHEN YOU CANNOT TRANSLATE.
 
+ONE CONCEPT PER PHRASE
+Each phrase names ONE concept. A compound like "IBD remission" is two concepts
+-- a disease and a disease state -- so write ["IBD", "remission"], not
+["IBD remission"]. A compound phrase is searched as a single blurred meaning and
+matches samples that fit either half (any sample with an IBD field, or a
+remission of some other disease), which is never what was asked.
+
 COMBINING SEVERAL JATTR CRITERIA: `jattr_combinator`
 When a source's `jattr_criteria` has more than one phrase, `jattr_combinator`
 says how they combine with EACH OTHER:
-- "any" -- a sample matching ANY of the phrases counts. Use this whenever the
-  question does not clearly require every concept to be true of the SAME
-  sample, or when you are not confident every concept co-occurs in the data.
-  This is the SAFER default: different submitters record different fields, so
-  distinct measurements often have near-zero overlap in the real data (e.g. an
-  IBD-diagnosis field and a calprotectin field can be on almost entirely
-  different samples) -- requiring both when the question does not clearly
-  demand it can silently produce an empty or near-empty result.
-- "all" -- a sample must match EVERY phrase. Use this only when the question
-  explicitly demands the concepts co-occur on the same sample (e.g. "samples
-  that are BOTH X and Y"). This can genuinely return few or no samples if the
-  data does not support it -- that is the correct answer to an AND the data
-  doesn't have, not a bug. The system shows the researcher each phrase's own
-  count separately regardless, so an empty "all" result is never a silent
-  dead end for them.
-Default to "any" unless the question's own wording clearly demands the
-stricter reading.
+- "all" -- a sample must match EVERY phrase. This is the DEFAULT. Researchers
+  describe the cohort they need the way they would to a colleague: every
+  concept they name is a requirement on the same sample ("IBD in remission",
+  "adults with IBD on antibiotics"). An "all" that the data cannot satisfy
+  returning few or no samples is the correct answer, not a bug -- the system
+  shows each phrase's own count, so the researcher sees which one is scarce.
+- "any" -- a sample matching ANY of the phrases counts. Use this only when the
+  question itself offers alternatives -- "or", "either", "any of", "X or Y
+  patients" -- read from its meaning, not only the literal word.
+Default to "all" unless the question asks for alternatives.
 
 This has no effect on how `jattr_criteria` combines with `sql` for the SAME
 source -- see WRITING PREDICATES for that (bucket 2, the redundant-field case).
@@ -195,14 +195,14 @@ OUTPUT
 Return JSON only, matching exactly:
 {"interpretation": "...",
  "queries": [{"source": "...", "sql": "..." or null,
-              "jattr_criteria": ["concept phrase", ...], "jattr_combinator": "any",
+              "jattr_criteria": ["concept phrase", ...], "jattr_combinator": "all",
               "sql_jattr_combinator": "union"}],
  "failure": null}
 `interpretation` is one line of plain English restating the cohort you selected;
 it is shown to the researcher as show-your-work. `source` must be one of the
 source names given in the schema block. `sql` is null when a source's query is
 jattr-criteria-only. `jattr_criteria` and `jattr_combinator` are omitted or
-empty/"any" when a source's query is sql-only. `sql_jattr_combinator` is
+empty/"all" when a source's query is sql-only. `sql_jattr_combinator` is
 omitted or "union" unless `sql` and `jattr_criteria` express different,
 simultaneous requirements (see WRITING PREDICATES), in which case it is
 "intersect". On failure, `queries` is [].

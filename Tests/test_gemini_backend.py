@@ -131,7 +131,7 @@ def test_a_filtered_sql_survives_even_with_lowercase_where():
 
 def test_jattr_criteria_and_combinator_default_when_absent():
     """An sql-only query omits jattr_criteria/jattr_combinator entirely -- must
-    not crash parsing, must default to empty/"any"."""
+    not crash parsing, must default to empty/"all"."""
     payload = json.dumps({
         "interpretation": "x",
         "queries": [{"source": "SRA_METADATA", "sql": "SELECT biosample FROM sra_metadata"}],
@@ -142,7 +142,7 @@ def test_jattr_criteria_and_combinator_default_when_absent():
 
     query = translation.queries[0]
     assert query.jattr_criteria == ()
-    assert query.jattr_combinator == "any"
+    assert query.jattr_combinator == "all"
     assert query.sql_jattr_combinator == "union"
 
 
