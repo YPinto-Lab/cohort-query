@@ -33,7 +33,7 @@ from cohortquery import runtime
 from cohortquery.bioproject_rollup import BioProjectRollup, ProjectRow
 from cohortquery.cli import jobs, progress, rundir, watch
 from cohortquery.cli.render import (bioproject_choice_label, bioproject_columns,
-                               bioproject_table_rows, narrow_warning, overlap_rows,
+                               bioproject_tsv, parse_selection, narrow_warning, overlap_rows,
                                preview_line)
 from cohortquery.plan import Plan, load_plan
 from cohortquery.settings_file import CONFIG_PATH, stored_settings, write_settings
@@ -208,21 +208,20 @@ def _ask(question: str, plan_dir: Path) -> Plan | None:
     if warning:
         console.print(f"[yellow]{warning}[/yellow]")
     _show_overlap(plan)
-    _print_bioproject_table(plan)
+    _write_bioproject_table(plan, plan_dir)
     return plan
 
 
-def _print_bioproject_table(plan: Plan) -> None:
-    """Shown as part of the preview, before any menu or picker -- the researcher
-    sees which BioProjects matched and why before deciding whether to Continue."""
+def _write_bioproject_table(plan: Plan, plan_dir: Path) -> None:
+    """The full table goes to a file, not the terminal: dozens of wide rows were
+    truncated and scrolled away before the picker. The file is also what the
+    researcher hands to their own AI agent to help choose."""
     rows = _bioproject_rows(plan)
     if not rows:
         return
-    columns = bioproject_columns(rows)
-    table = Table("project", "biosamples", *columns)
-    for row in bioproject_table_rows(rows, columns):
-        table.add_row(*row)
-    console.print(table)
+    path = plan_dir / "projects.tsv"
+    path.write_text(bioproject_tsv(rows, bioproject_columns(rows)))
+    console.print(f"{len(rows)} BioProjects matched · full table: [cyan]{path}[/cyan]")
 
 
 def _bioproject_rows(plan: Plan) -> list[ProjectRow]:
@@ -432,24 +431,35 @@ def _post_run() -> bool:
 def _select_bioprojects(plan: Plan, plan_dir: Path, breadcrumb: str = "") -> Plan | None:
     """Recall-first discovery means the same project can satisfy one criterion,
     several, or none the researcher actually meant -- the researcher decides
-    which to keep, not the system (see the explain design). Every BioProject
-    starts UNCHECKED: the researcher opts in to what they actually want, rather
-    than deselecting what they don't. The table itself was already shown in the
-    preview (_print_bioproject_table) -- this only picks.
+    which to keep, not the system (see the explain design). Small cohorts pick
+    in the terminal; big ones are decided outside it (by hand or with an AI agent
+    reading projects.tsv, written by _write_bioproject_table) and loaded back as a
+    plain accession list. Every BioProject starts UNCHECKED in the picker: opt in,
+    don't deselect.
 
     `breadcrumb` is empty when called from `_load`'s upfront narrowing, outside
     the wizard chain -- there is no run of steps to show a position in yet."""
     rows = _bioproject_rows(plan)
     if not rows:
         return plan
-    choices = [questionary.Choice(title=bioproject_choice_label(row), value=row.project,
-                                  checked=False)
-              for row in rows]
-    message = f"{breadcrumb}\nWhich BioProjects to include?" if breadcrumb \
-             else "Which BioProjects to include?"
-    selected = _ask_with_nav(questionary.checkbox(
-        message, choices=choices, style=_PICKER_STYLE, erase_when_done=True,
-        instruction="(Space toggle · ↑↓ move · ← back · → skip · Enter confirm)"))
+    prefix = f"{breadcrumb}\n" if breadcrumb else ""
+    how = _ask_with_nav(questionary.select(
+        f"{prefix}How do you want to pick?", choices=["Pick here", "Load from file"],
+        erase_when_done=True, instruction=_NAV_HINT))
+    if how is _FORWARD:
+        return _FORWARD
+    if how is _BACK or how is None:
+        return None
+    if how == "Pick here":
+        choices = [questionary.Choice(title=bioproject_choice_label(row), value=row.project,
+                                      checked=False)
+                   for row in rows]
+        selected = _ask_with_nav(questionary.checkbox(
+            f"{prefix}Which BioProjects to include?", choices=choices, style=_PICKER_STYLE,
+            erase_when_done=True,
+            instruction="(Space toggle · ↑↓ move · ← back · → skip · Enter confirm)"))
+    else:
+        selected = _selection_from_file({row.project for row in rows}, plan_dir, prefix)
     if selected is _FORWARD:
         return _FORWARD
     if selected is _BACK or not selected:
@@ -457,6 +467,30 @@ def _select_bioprojects(plan: Plan, plan_dir: Path, breadcrumb: str = "") -> Pla
     narrowed = dataclasses.replace(plan, selected_bioprojects=frozenset(selected))
     narrowed.save(plan_dir / "plan.json")
     return narrowed
+
+
+def _selection_from_file(known: set[str], plan_dir: Path, prefix: str = ""):
+    """Re-prompts until the file exists and every accession in it was actually
+    matched -- an AI-written list can hold a typo or an invented accession, and
+    silently dropping it would build a different cohort than the one asked for."""
+    default = str(plan_dir / "selection.txt")
+    while True:
+        answer = _ask_text_with_nav(questionary.text(
+            f"{prefix}Selection file\n", default=default, erase_when_done=True))
+        if answer in (_BACK, _FORWARD):
+            return answer
+        if not answer:
+            return None
+        path = Path(answer).expanduser()
+        if not path.is_file():
+            console.print(f"[red]No such file:[/red] {path}")
+            continue
+        picked = parse_selection(path.read_text())
+        unknown = [accession for accession in picked if accession not in known]
+        if unknown:
+            console.print(f"[red]Not in this cohort's BioProjects:[/red] {', '.join(unknown)}")
+            continue
+        return picked
 
 
 def _ask_bioprojects_step(plan: Plan, plan_dir: Path, answers: dict, breadcrumb: str):
@@ -651,7 +685,7 @@ def _load(path: Path) -> None:
             _print_last_report(plan_dir)
     plan = load_plan(path)
     if plan.selected_bioprojects is None:
-        _print_bioproject_table(plan)
+        _write_bioproject_table(plan, plan_dir)
         selected = _select_bioprojects(plan, plan_dir)
         if isinstance(selected, Plan):
             plan = selected
